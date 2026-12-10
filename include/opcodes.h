@@ -20,7 +20,8 @@ typedef enum {
     OP_TO_BOOL = 15,
     OP_PUSH_DOUBLE = 16,
     OP_TO_DOUBLE = 17,
-    OP_EXIT = 18
+    OP_EXIT = 18,
+    OP_NEWLINE = 19
 } OpCode;
 
 #endif

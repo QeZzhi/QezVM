@@ -98,6 +98,10 @@ int qezvm_run(QezVM* vm, int verbose) {
                 return (int32_t)bits;
             }
 
+            case OP_NEWLINE:
+                putchar('\n');
+                break;
+
             case OP_PUSH: {
                 uint32_t bits;
                 if (read_u32(vm, &bits) != 0) {
