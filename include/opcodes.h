@@ -11,7 +11,9 @@ typedef enum {
     OP_DIV   = 6,
     OP_PRINT = 7,
     OP_PRINT_STR = 8,
-    OP_HALT  = 9     
+    OP_HALT  = 9,
+    OP_PUSH_FLOAT = 10,
+    OP_TO_FLOAT = 11
 } OpCode;
 
 #endif
