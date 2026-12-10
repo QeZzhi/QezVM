@@ -10,7 +10,8 @@ typedef enum {
     QEZ_VALUE_INT,
     QEZ_VALUE_FLOAT,
     QEZ_VALUE_LONG,
-    QEZ_VALUE_BOOL
+    QEZ_VALUE_BOOL,
+    QEZ_VALUE_DOUBLE
 } QezValueType;
 
 typedef struct {
@@ -20,6 +21,7 @@ typedef struct {
         float float_value;
         int64_t long_value;
         int32_t bool_value;
+        double double_value;
     } data;
 } QezValue;
 

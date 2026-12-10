@@ -17,7 +17,10 @@ typedef enum {
     OP_PUSH_LONG = 12,
     OP_TO_LONG = 13,
     OP_PUSH_BOOL = 14,
-    OP_TO_BOOL = 15
+    OP_TO_BOOL = 15,
+    OP_PUSH_DOUBLE = 16,
+    OP_TO_DOUBLE = 17,
+    OP_EXIT = 18
 } OpCode;
 
 #endif

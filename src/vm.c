@@ -64,6 +64,14 @@ static float as_float(QezValue value) {
     return (float)value.data.int_value;
 }
 
+static double as_double(QezValue value) {
+    if (value.type == QEZ_VALUE_DOUBLE) return value.data.double_value;
+    if (value.type == QEZ_VALUE_FLOAT) return (double)value.data.float_value;
+    if (value.type == QEZ_VALUE_LONG) return (double)value.data.long_value;
+    if (value.type == QEZ_VALUE_BOOL) return (double)value.data.bool_value;
+    return (double)value.data.int_value;
+}
+
 static int64_t as_long(QezValue value) {
     if (value.type == QEZ_VALUE_LONG) return value.data.long_value;
     if (value.type == QEZ_VALUE_BOOL) return (int64_t)value.data.bool_value;
@@ -80,6 +88,15 @@ int qezvm_run(QezVM* vm, int verbose) {
                 // Выводим сообщение только если включена отладка
                 if (verbose) printf("VM Halted.\n");
                 return 0;
+
+            case OP_EXIT: {
+                uint32_t bits;
+                if (read_u32(vm, &bits) != 0) {
+                    if (verbose) printf("Error: Unexpected end of bytecode in EXIT\n");
+                    return -1;
+                }
+                return (int32_t)bits;
+            }
 
             case OP_PUSH: {
                 uint32_t bits;
@@ -100,6 +117,22 @@ int qezvm_run(QezVM* vm, int verbose) {
                 }
                 QezValue value = { .type = QEZ_VALUE_FLOAT };
                 memcpy(&value.data.float_value, &bits, sizeof(bits));
+                if (push(vm, value, verbose) != 0) return -1;
+                break;
+            }
+
+            case OP_PUSH_DOUBLE: {
+                if (vm->ip > vm->code_size || vm->code_size - vm->ip < 8) {
+                    if (verbose) printf("Error: Unexpected end of bytecode in PUSH_DOUBLE\n");
+                    return -1;
+                }
+                uint64_t bits = 0;
+                for (unsigned int i = 0; i < 8; i++) {
+                    bits |= (uint64_t)vm->code[vm->ip + i] << (i * 8);
+                }
+                vm->ip += 8;
+                QezValue value = { .type = QEZ_VALUE_DOUBLE };
+                memcpy(&value.data.double_value, &bits, sizeof(bits));
                 if (push(vm, value, verbose) != 0) return -1;
                 break;
             }
@@ -173,7 +206,10 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_ADD: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on ADD\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
-                if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
+                if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
+                    result.type = QEZ_VALUE_DOUBLE;
+                    result.data.double_value = as_double(a) + as_double(b);
+                } else if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) + as_float(b);
                 } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
@@ -190,7 +226,10 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_SUB: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on SUB\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
-                if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
+                if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
+                    result.type = QEZ_VALUE_DOUBLE;
+                    result.data.double_value = as_double(a) - as_double(b);
+                } else if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) - as_float(b);
                 } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
@@ -207,7 +246,10 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_MUL: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on MUL\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
-                if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
+                if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
+                    result.type = QEZ_VALUE_DOUBLE;
+                    result.data.double_value = as_double(a) * as_double(b);
+                } else if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) * as_float(b);
                 } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
@@ -224,7 +266,11 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_DIV: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on DIV\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
-                if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
+                if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
+                    if (as_double(b) == 0.0) { if (verbose) printf("Error: Division by zero\n"); return -1; }
+                    result.type = QEZ_VALUE_DOUBLE;
+                    result.data.double_value = as_double(a) / as_double(b);
+                } else if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) / as_float(b);
                 } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
@@ -243,7 +289,8 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_PRINT: {
                 if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on PRINT\n"); return -1; }
                 QezValue value = vm->stack[--vm->sp];
-                if (value.type == QEZ_VALUE_FLOAT) printf("%g", (double)value.data.float_value);
+                if (value.type == QEZ_VALUE_DOUBLE) printf("%.17g", value.data.double_value);
+                else if (value.type == QEZ_VALUE_FLOAT) printf("%g", (double)value.data.float_value);
                 else if (value.type == QEZ_VALUE_LONG) printf("%" PRId64, value.data.long_value);
                 else printf("%d", value.data.int_value);
                 break;
@@ -261,7 +308,18 @@ int qezvm_run(QezVM* vm, int verbose) {
                 } else if (value->type == QEZ_VALUE_BOOL) {
                     value->data.float_value = (float)value->data.bool_value;
                     value->type = QEZ_VALUE_FLOAT;
+                } else if (value->type == QEZ_VALUE_DOUBLE) {
+                    value->data.float_value = (float)value->data.double_value;
+                    value->type = QEZ_VALUE_FLOAT;
                 }
+                break;
+            }
+
+            case OP_TO_DOUBLE: {
+                if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on TO_DOUBLE\n"); return -1; }
+                QezValue* value = &vm->stack[vm->sp - 1];
+                value->data.double_value = as_double(*value);
+                value->type = QEZ_VALUE_DOUBLE;
                 break;
             }
 
