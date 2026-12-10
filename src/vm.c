@@ -50,6 +50,40 @@ static int push(QezVM* vm, QezValue value, int verbose) {
     return 0;
 }
 
+static void free_value(QezValue* value) {
+    if (value->type == QEZ_VALUE_STRING) {
+        free(value->data.string_value);
+        value->data.string_value = NULL;
+    }
+}
+
+static int copy_value(QezValue source, QezValue* copy) {
+    *copy = source;
+    if (source.type == QEZ_VALUE_STRING) {
+        if (!source.data.string_value) return -1;
+        size_t length = strlen(source.data.string_value);
+        copy->data.string_value = malloc(length + 1);
+        if (!copy->data.string_value) return -1;
+        memcpy(copy->data.string_value, source.data.string_value, length + 1);
+    }
+    return 0;
+}
+
+static int is_numeric(QezValue value) {
+    return value.type == QEZ_VALUE_INT ||
+           value.type == QEZ_VALUE_FLOAT ||
+           value.type == QEZ_VALUE_LONG ||
+           value.type == QEZ_VALUE_BOOL ||
+           value.type == QEZ_VALUE_DOUBLE ||
+           value.type == QEZ_VALUE_CHAR;
+}
+
+static int32_t as_int32(QezValue value) {
+    if (value.type == QEZ_VALUE_BOOL) return value.data.bool_value;
+    if (value.type == QEZ_VALUE_CHAR) return value.data.char_value;
+    return value.data.int_value;
+}
+
 static size_t find_variable(const QezVM* vm, const char* name) {
     for (size_t i = 0; i < vm->variable_count; i++) {
         if (strcmp(vm->variables[i].name, name) == 0) return i;
@@ -58,6 +92,7 @@ static size_t find_variable(const QezVM* vm, const char* name) {
 }
 
 static float as_float(QezValue value) {
+    if (value.type == QEZ_VALUE_CHAR) return (float)value.data.char_value;
     if (value.type == QEZ_VALUE_FLOAT) return value.data.float_value;
     if (value.type == QEZ_VALUE_LONG) return (float)value.data.long_value;
     if (value.type == QEZ_VALUE_BOOL) return (float)value.data.bool_value;
@@ -65,6 +100,7 @@ static float as_float(QezValue value) {
 }
 
 static double as_double(QezValue value) {
+    if (value.type == QEZ_VALUE_CHAR) return (double)value.data.char_value;
     if (value.type == QEZ_VALUE_DOUBLE) return value.data.double_value;
     if (value.type == QEZ_VALUE_FLOAT) return (double)value.data.float_value;
     if (value.type == QEZ_VALUE_LONG) return (double)value.data.long_value;
@@ -72,7 +108,30 @@ static double as_double(QezValue value) {
     return (double)value.data.int_value;
 }
 
+static long double as_long_double(QezValue value) {
+    if (value.type == QEZ_VALUE_CHAR) return (long double)value.data.char_value;
+    if (value.type == QEZ_VALUE_DOUBLE) return (long double)value.data.double_value;
+    if (value.type == QEZ_VALUE_FLOAT) return (long double)value.data.float_value;
+    if (value.type == QEZ_VALUE_LONG) return (long double)value.data.long_value;
+    if (value.type == QEZ_VALUE_BOOL) return (long double)value.data.bool_value;
+    return (long double)value.data.int_value;
+}
+
+static int is_truthy(QezValue value) {
+    switch (value.type) {
+        case QEZ_VALUE_STRING: return value.data.string_value && value.data.string_value[0] != '\0';
+        case QEZ_VALUE_CHAR: return value.data.char_value != 0;
+        case QEZ_VALUE_DOUBLE: return value.data.double_value != 0.0;
+        case QEZ_VALUE_FLOAT: return value.data.float_value != 0.0f;
+        case QEZ_VALUE_LONG: return value.data.long_value != 0;
+        case QEZ_VALUE_BOOL: return value.data.bool_value != 0;
+        case QEZ_VALUE_INT: return value.data.int_value != 0;
+    }
+    return 0;
+}
+
 static int64_t as_long(QezValue value) {
+    if (value.type == QEZ_VALUE_CHAR) return (int64_t)value.data.char_value;
     if (value.type == QEZ_VALUE_LONG) return value.data.long_value;
     if (value.type == QEZ_VALUE_BOOL) return (int64_t)value.data.bool_value;
     return (int64_t)value.data.int_value;
@@ -101,6 +160,30 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_NEWLINE:
                 putchar('\n');
                 break;
+
+            case OP_JUMP: {
+                uint32_t target;
+                if (read_u32(vm, &target) != 0 || target > vm->code_size) {
+                    if (verbose) printf("Error: Invalid JUMP target\n");
+                    return -1;
+                }
+                vm->ip = target;
+                break;
+            }
+
+            case OP_JUMP_IF_FALSE: {
+                uint32_t target;
+                if (read_u32(vm, &target) != 0 || target > vm->code_size ||
+                    vm->sp < 1) {
+                    if (verbose) printf("Error: Invalid JUMP_IF_FALSE instruction\n");
+                    return -1;
+                }
+                QezValue condition = vm->stack[--vm->sp];
+                int truthy = is_truthy(condition);
+                free_value(&condition);
+                if (!truthy) vm->ip = target;
+                break;
+            }
 
             case OP_PUSH: {
                 uint32_t bits;
@@ -170,6 +253,36 @@ int qezvm_run(QezVM* vm, int verbose) {
                 break;
             }
 
+            case OP_PUSH_STRING: {
+                char* string = NULL;
+                if (read_name(vm, &string) != 0) {
+                    if (verbose) printf("Error: Invalid PUSH_STRING instruction\n");
+                    return -1;
+                }
+                QezValue value = {
+                    .type = QEZ_VALUE_STRING,
+                    .data.string_value = string
+                };
+                if (push(vm, value, verbose) != 0) {
+                    free_value(&value);
+                    return -1;
+                }
+                break;
+            }
+
+            case OP_PUSH_CHAR: {
+                if (vm->ip >= vm->code_size || vm->code[vm->ip] > 0x7f) {
+                    if (verbose) printf("Error: Invalid PUSH_CHAR instruction\n");
+                    return -1;
+                }
+                QezValue value = {
+                    .type = QEZ_VALUE_CHAR,
+                    .data.char_value = vm->code[vm->ip++]
+                };
+                if (push(vm, value, verbose) != 0) return -1;
+                break;
+            }
+
             case OP_LOAD: {
                 char* name = NULL;
                 if (read_name(vm, &name) != 0) return -1;
@@ -179,7 +292,15 @@ int qezvm_run(QezVM* vm, int verbose) {
                     if (verbose) printf("Error: Undefined variable\n");
                     return -1;
                 }
-                if (push(vm, vm->variables[index].value, verbose) != 0) return -1;
+                QezValue value;
+                if (copy_value(vm->variables[index].value, &value) != 0) {
+                    if (verbose) printf("Error: Could not copy variable value\n");
+                    return -1;
+                }
+                if (push(vm, value, verbose) != 0) {
+                    free_value(&value);
+                    return -1;
+                }
                 break;
             }
 
@@ -195,6 +316,7 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (index == vm->variable_count) {
                     if (vm->variable_count >= 256) {
                         free(name);
+                        free_value(&value);
                         if (verbose) printf("Error: Too many variables\n");
                         return -1;
                     }
@@ -202,6 +324,7 @@ int qezvm_run(QezVM* vm, int verbose) {
                     vm->variables[index].name = name;
                 } else {
                     free(name);
+                    free_value(&vm->variables[index].value);
                 }
                 vm->variables[index].value = value;
                 break;
@@ -210,6 +333,12 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_ADD: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on ADD\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
+                if (!is_numeric(a) || !is_numeric(b)) {
+                    free_value(&a);
+                    free_value(&b);
+                    if (verbose) printf("Error: ADD requires numeric values\n");
+                    return -1;
+                }
                 if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
                     result.type = QEZ_VALUE_DOUBLE;
                     result.data.double_value = as_double(a) + as_double(b);
@@ -221,7 +350,7 @@ int qezvm_run(QezVM* vm, int verbose) {
                     result.data.long_value = as_long(a) + as_long(b);
                 } else {
                     result.type = QEZ_VALUE_INT;
-                    result.data.int_value = a.data.int_value + b.data.int_value;
+                    result.data.int_value = as_int32(a) + as_int32(b);
                 }
                 vm->stack[vm->sp++] = result;
                 break;
@@ -230,6 +359,12 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_SUB: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on SUB\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
+                if (!is_numeric(a) || !is_numeric(b)) {
+                    free_value(&a);
+                    free_value(&b);
+                    if (verbose) printf("Error: SUB requires numeric values\n");
+                    return -1;
+                }
                 if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
                     result.type = QEZ_VALUE_DOUBLE;
                     result.data.double_value = as_double(a) - as_double(b);
@@ -241,7 +376,7 @@ int qezvm_run(QezVM* vm, int verbose) {
                     result.data.long_value = as_long(a) - as_long(b);
                 } else {
                     result.type = QEZ_VALUE_INT;
-                    result.data.int_value = a.data.int_value - b.data.int_value;
+                    result.data.int_value = as_int32(a) - as_int32(b);
                 }
                 vm->stack[vm->sp++] = result;
                 break;
@@ -250,6 +385,12 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_MUL: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on MUL\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
+                if (!is_numeric(a) || !is_numeric(b)) {
+                    free_value(&a);
+                    free_value(&b);
+                    if (verbose) printf("Error: MUL requires numeric values\n");
+                    return -1;
+                }
                 if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
                     result.type = QEZ_VALUE_DOUBLE;
                     result.data.double_value = as_double(a) * as_double(b);
@@ -261,7 +402,7 @@ int qezvm_run(QezVM* vm, int verbose) {
                     result.data.long_value = as_long(a) * as_long(b);
                 } else {
                     result.type = QEZ_VALUE_INT;
-                    result.data.int_value = a.data.int_value * b.data.int_value;
+                    result.data.int_value = as_int32(a) * as_int32(b);
                 }
                 vm->stack[vm->sp++] = result;
                 break;
@@ -270,6 +411,12 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_DIV: {
                 if (vm->sp < 2) { if (verbose) printf("Error: Stack underflow on DIV\n"); return -1; }
                 QezValue b = vm->stack[--vm->sp], a = vm->stack[--vm->sp], result;
+                if (!is_numeric(a) || !is_numeric(b)) {
+                    free_value(&a);
+                    free_value(&b);
+                    if (verbose) printf("Error: DIV requires numeric values\n");
+                    return -1;
+                }
                 if (a.type == QEZ_VALUE_DOUBLE || b.type == QEZ_VALUE_DOUBLE) {
                     if (as_double(b) == 0.0) { if (verbose) printf("Error: Division by zero\n"); return -1; }
                     result.type = QEZ_VALUE_DOUBLE;
@@ -282,27 +429,85 @@ int qezvm_run(QezVM* vm, int verbose) {
                     result.type = QEZ_VALUE_LONG;
                     result.data.long_value = as_long(a) / as_long(b);
                 } else {
-                    if (b.data.int_value == 0) { if (verbose) printf("Error: Division by zero\n"); return -1; }
+                    if (as_int32(b) == 0) {
+                        if (verbose) printf("Error: Division by zero\n");
+                        return -1;
+                    }
                     result.type = QEZ_VALUE_INT;
-                    result.data.int_value = a.data.int_value / b.data.int_value;
+                    result.data.int_value = as_int32(a) / as_int32(b);
                 }
                 vm->stack[vm->sp++] = result;
+                break;
+            }
+
+            case OP_EQ:
+            case OP_GT:
+            case OP_LT: {
+                if (vm->sp < 2) {
+                    if (verbose) printf("Error: Stack underflow on comparison\n");
+                    return -1;
+                }
+                QezValue right = vm->stack[--vm->sp];
+                QezValue left = vm->stack[--vm->sp];
+                int result;
+                if (left.type == QEZ_VALUE_STRING || right.type == QEZ_VALUE_STRING) {
+                    if (op != OP_EQ ||
+                        left.type != QEZ_VALUE_STRING ||
+                        right.type != QEZ_VALUE_STRING) {
+                        free_value(&left);
+                        free_value(&right);
+                        if (verbose) printf("Error: String values only support equality comparison\n");
+                        return -1;
+                    }
+                    result = strcmp(left.data.string_value, right.data.string_value) == 0;
+                } else if (is_numeric(left) && is_numeric(right)) {
+                    long double lhs = as_long_double(left);
+                    long double rhs = as_long_double(right);
+                    result = op == OP_EQ ? lhs == rhs :
+                             op == OP_GT ? lhs > rhs : lhs < rhs;
+                } else {
+                    free_value(&left);
+                    free_value(&right);
+                    if (verbose) printf("Error: Comparison requires compatible values\n");
+                    return -1;
+                }
+                free_value(&left);
+                free_value(&right);
+                QezValue value = {
+                    .type = QEZ_VALUE_BOOL,
+                    .data.bool_value = result
+                };
+                if (push(vm, value, verbose) != 0) return -1;
                 break;
             }
 
             case OP_PRINT: {
                 if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on PRINT\n"); return -1; }
                 QezValue value = vm->stack[--vm->sp];
-                if (value.type == QEZ_VALUE_DOUBLE) printf("%.17g", value.data.double_value);
+                if (value.type == QEZ_VALUE_STRING) {
+                    if (value.data.string_value) fputs(value.data.string_value, stdout);
+                } else if (value.type == QEZ_VALUE_CHAR) putchar(value.data.char_value);
+                else if (value.type == QEZ_VALUE_DOUBLE) printf("%.17g", value.data.double_value);
                 else if (value.type == QEZ_VALUE_FLOAT) printf("%g", (double)value.data.float_value);
                 else if (value.type == QEZ_VALUE_LONG) printf("%" PRId64, value.data.long_value);
-                else printf("%d", value.data.int_value);
+                else if (value.type == QEZ_VALUE_BOOL) printf("%d", value.data.bool_value);
+                else if (value.type == QEZ_VALUE_INT) printf("%d", value.data.int_value);
+                else {
+                    free_value(&value);
+                    if (verbose) printf("Error: Unsupported value type in PRINT\n");
+                    return -1;
+                }
+                free_value(&value);
                 break;
             }
 
             case OP_TO_FLOAT: {
                 if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on TO_FLOAT\n"); return -1; }
                 QezValue* value = &vm->stack[vm->sp - 1];
+                if (!is_numeric(*value)) {
+                    if (verbose) printf("Error: TO_FLOAT requires a numeric value\n");
+                    return -1;
+                }
                 if (value->type == QEZ_VALUE_INT) {
                     value->data.float_value = (float)value->data.int_value;
                     value->type = QEZ_VALUE_FLOAT;
@@ -315,6 +520,9 @@ int qezvm_run(QezVM* vm, int verbose) {
                 } else if (value->type == QEZ_VALUE_DOUBLE) {
                     value->data.float_value = (float)value->data.double_value;
                     value->type = QEZ_VALUE_FLOAT;
+                } else if (value->type == QEZ_VALUE_CHAR) {
+                    value->data.float_value = (float)value->data.char_value;
+                    value->type = QEZ_VALUE_FLOAT;
                 }
                 break;
             }
@@ -322,6 +530,10 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_TO_DOUBLE: {
                 if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on TO_DOUBLE\n"); return -1; }
                 QezValue* value = &vm->stack[vm->sp - 1];
+                if (!is_numeric(*value)) {
+                    if (verbose) printf("Error: TO_DOUBLE requires a numeric value\n");
+                    return -1;
+                }
                 value->data.double_value = as_double(*value);
                 value->type = QEZ_VALUE_DOUBLE;
                 break;
@@ -330,6 +542,10 @@ int qezvm_run(QezVM* vm, int verbose) {
             case OP_TO_LONG: {
                 if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on TO_LONG\n"); return -1; }
                 QezValue* value = &vm->stack[vm->sp - 1];
+                if (!is_numeric(*value)) {
+                    if (verbose) printf("Error: TO_LONG requires a numeric value\n");
+                    return -1;
+                }
                 if (value->type == QEZ_VALUE_FLOAT) {
                     long double number = value->data.float_value;
                     if (!isfinite((double)number) ||
@@ -346,6 +562,9 @@ int qezvm_run(QezVM* vm, int verbose) {
                 } else if (value->type == QEZ_VALUE_BOOL) {
                     value->data.long_value = value->data.bool_value;
                     value->type = QEZ_VALUE_LONG;
+                } else if (value->type == QEZ_VALUE_CHAR) {
+                    value->data.long_value = value->data.char_value;
+                    value->type = QEZ_VALUE_LONG;
                 }
                 break;
             }
@@ -355,6 +574,10 @@ int qezvm_run(QezVM* vm, int verbose) {
                 QezValue* value = &vm->stack[vm->sp - 1];
                 int is_valid = 1;
                 int32_t boolean = 0;
+                if (!is_numeric(*value)) {
+                    if (verbose) printf("Error: TO_BOOL requires a numeric value\n");
+                    return -1;
+                }
                 if (value->type == QEZ_VALUE_INT) {
                     is_valid = value->data.int_value == 0 || value->data.int_value == 1;
                     boolean = value->data.int_value;
@@ -364,6 +587,12 @@ int qezvm_run(QezVM* vm, int verbose) {
                 } else if (value->type == QEZ_VALUE_FLOAT) {
                     is_valid = value->data.float_value == 0.0f || value->data.float_value == 1.0f;
                     boolean = value->data.float_value == 1.0f;
+                } else if (value->type == QEZ_VALUE_DOUBLE) {
+                    is_valid = value->data.double_value == 0.0 || value->data.double_value == 1.0;
+                    boolean = value->data.double_value == 1.0;
+                } else if (value->type == QEZ_VALUE_CHAR) {
+                    is_valid = value->data.char_value == 0 || value->data.char_value == 1;
+                    boolean = value->data.char_value;
                 } else {
                     boolean = value->data.bool_value;
                 }
@@ -400,9 +629,14 @@ void qezvm_free(QezVM* vm) {
         free(vm->code);
         vm->code = NULL;
     }
+    for (size_t i = 0; i < vm->sp; i++) {
+        free_value(&vm->stack[i]);
+    }
+    vm->sp = 0;
     for (size_t i = 0; i < vm->variable_count; i++) {
         free(vm->variables[i].name);
         vm->variables[i].name = NULL;
+        free_value(&vm->variables[i].value);
     }
     vm->variable_count = 0;
 }
