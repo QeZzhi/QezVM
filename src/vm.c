@@ -1,6 +1,9 @@
 #include "../include/qezvm.h"
 #include "../include/opcodes.h"
 #include <stdio.h>
+#include <inttypes.h>
+#include <limits.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -55,9 +58,16 @@ static size_t find_variable(const QezVM* vm, const char* name) {
 }
 
 static float as_float(QezValue value) {
-    return value.type == QEZ_VALUE_FLOAT
-        ? value.data.float_value
-        : (float)value.data.int_value;
+    if (value.type == QEZ_VALUE_FLOAT) return value.data.float_value;
+    if (value.type == QEZ_VALUE_LONG) return (float)value.data.long_value;
+    if (value.type == QEZ_VALUE_BOOL) return (float)value.data.bool_value;
+    return (float)value.data.int_value;
+}
+
+static int64_t as_long(QezValue value) {
+    if (value.type == QEZ_VALUE_LONG) return value.data.long_value;
+    if (value.type == QEZ_VALUE_BOOL) return (int64_t)value.data.bool_value;
+    return (int64_t)value.data.int_value;
 }
 
 int qezvm_run(QezVM* vm, int verbose) {
@@ -90,6 +100,35 @@ int qezvm_run(QezVM* vm, int verbose) {
                 }
                 QezValue value = { .type = QEZ_VALUE_FLOAT };
                 memcpy(&value.data.float_value, &bits, sizeof(bits));
+                if (push(vm, value, verbose) != 0) return -1;
+                break;
+            }
+
+            case OP_PUSH_LONG: {
+                if (vm->ip > vm->code_size || vm->code_size - vm->ip < 8) {
+                    if (verbose) printf("Error: Unexpected end of bytecode in PUSH_LONG\n");
+                    return -1;
+                }
+                uint64_t bits = 0;
+                for (unsigned int i = 0; i < 8; i++) {
+                    bits |= (uint64_t)vm->code[vm->ip + i] << (i * 8);
+                }
+                vm->ip += 8;
+                QezValue value = { .type = QEZ_VALUE_LONG };
+                memcpy(&value.data.long_value, &bits, sizeof(bits));
+                if (push(vm, value, verbose) != 0) return -1;
+                break;
+            }
+
+            case OP_PUSH_BOOL: {
+                if (vm->ip >= vm->code_size || vm->code[vm->ip] > 1) {
+                    if (verbose) printf("Error: Invalid boolean value\n");
+                    return -1;
+                }
+                QezValue value = {
+                    .type = QEZ_VALUE_BOOL,
+                    .data.bool_value = vm->code[vm->ip++]
+                };
                 if (push(vm, value, verbose) != 0) return -1;
                 break;
             }
@@ -137,6 +176,9 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) + as_float(b);
+                } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
+                    result.type = QEZ_VALUE_LONG;
+                    result.data.long_value = as_long(a) + as_long(b);
                 } else {
                     result.type = QEZ_VALUE_INT;
                     result.data.int_value = a.data.int_value + b.data.int_value;
@@ -151,6 +193,9 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) - as_float(b);
+                } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
+                    result.type = QEZ_VALUE_LONG;
+                    result.data.long_value = as_long(a) - as_long(b);
                 } else {
                     result.type = QEZ_VALUE_INT;
                     result.data.int_value = a.data.int_value - b.data.int_value;
@@ -165,6 +210,9 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) * as_float(b);
+                } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
+                    result.type = QEZ_VALUE_LONG;
+                    result.data.long_value = as_long(a) * as_long(b);
                 } else {
                     result.type = QEZ_VALUE_INT;
                     result.data.int_value = a.data.int_value * b.data.int_value;
@@ -179,6 +227,10 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (a.type == QEZ_VALUE_FLOAT || b.type == QEZ_VALUE_FLOAT) {
                     result.type = QEZ_VALUE_FLOAT;
                     result.data.float_value = as_float(a) / as_float(b);
+                } else if (a.type == QEZ_VALUE_LONG || b.type == QEZ_VALUE_LONG) {
+                    if (as_long(b) == 0) { if (verbose) printf("Error: Division by zero\n"); return -1; }
+                    result.type = QEZ_VALUE_LONG;
+                    result.data.long_value = as_long(a) / as_long(b);
                 } else {
                     if (b.data.int_value == 0) { if (verbose) printf("Error: Division by zero\n"); return -1; }
                     result.type = QEZ_VALUE_INT;
@@ -192,6 +244,7 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on PRINT\n"); return -1; }
                 QezValue value = vm->stack[--vm->sp];
                 if (value.type == QEZ_VALUE_FLOAT) printf("%g", (double)value.data.float_value);
+                else if (value.type == QEZ_VALUE_LONG) printf("%" PRId64, value.data.long_value);
                 else printf("%d", value.data.int_value);
                 break;
             }
@@ -202,7 +255,62 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (value->type == QEZ_VALUE_INT) {
                     value->data.float_value = (float)value->data.int_value;
                     value->type = QEZ_VALUE_FLOAT;
+                } else if (value->type == QEZ_VALUE_LONG) {
+                    value->data.float_value = (float)value->data.long_value;
+                    value->type = QEZ_VALUE_FLOAT;
+                } else if (value->type == QEZ_VALUE_BOOL) {
+                    value->data.float_value = (float)value->data.bool_value;
+                    value->type = QEZ_VALUE_FLOAT;
                 }
+                break;
+            }
+
+            case OP_TO_LONG: {
+                if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on TO_LONG\n"); return -1; }
+                QezValue* value = &vm->stack[vm->sp - 1];
+                if (value->type == QEZ_VALUE_FLOAT) {
+                    long double number = value->data.float_value;
+                    if (!isfinite((double)number) ||
+                        number < (long double)INT64_MIN ||
+                        number >= 9223372036854775808.0L) {
+                        if (verbose) printf("Error: Float value is out of range for long\n");
+                        return -1;
+                    }
+                    value->data.long_value = (int64_t)number;
+                    value->type = QEZ_VALUE_LONG;
+                } else if (value->type == QEZ_VALUE_INT) {
+                    value->data.long_value = value->data.int_value;
+                    value->type = QEZ_VALUE_LONG;
+                } else if (value->type == QEZ_VALUE_BOOL) {
+                    value->data.long_value = value->data.bool_value;
+                    value->type = QEZ_VALUE_LONG;
+                }
+                break;
+            }
+
+            case OP_TO_BOOL: {
+                if (vm->sp < 1) { if (verbose) printf("Error: Stack underflow on TO_BOOL\n"); return -1; }
+                QezValue* value = &vm->stack[vm->sp - 1];
+                int is_valid = 1;
+                int32_t boolean = 0;
+                if (value->type == QEZ_VALUE_INT) {
+                    is_valid = value->data.int_value == 0 || value->data.int_value == 1;
+                    boolean = value->data.int_value;
+                } else if (value->type == QEZ_VALUE_LONG) {
+                    is_valid = value->data.long_value == 0 || value->data.long_value == 1;
+                    boolean = (int32_t)value->data.long_value;
+                } else if (value->type == QEZ_VALUE_FLOAT) {
+                    is_valid = value->data.float_value == 0.0f || value->data.float_value == 1.0f;
+                    boolean = value->data.float_value == 1.0f;
+                } else {
+                    boolean = value->data.bool_value;
+                }
+                if (!is_valid) {
+                    if (verbose) printf("Error: bool must be initialized with true, false, 1, or 0\n");
+                    return -1;
+                }
+                value->type = QEZ_VALUE_BOOL;
+                value->data.bool_value = boolean;
                 break;
             }
 
