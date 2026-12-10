@@ -13,7 +13,22 @@ typedef enum {
     OP_PRINT_STR = 8,
     OP_HALT  = 9,
     OP_PUSH_FLOAT = 10,
-    OP_TO_FLOAT = 11
+    OP_TO_FLOAT = 11,
+    OP_PUSH_LONG = 12,
+    OP_TO_LONG = 13,
+    OP_PUSH_BOOL = 14,
+    OP_TO_BOOL = 15,
+    OP_PUSH_DOUBLE = 16,
+    OP_TO_DOUBLE = 17,
+    OP_EXIT = 18,
+    OP_NEWLINE = 19,
+    OP_EQ = 20,
+    OP_GT = 21,
+    OP_LT = 22,
+    OP_JUMP = 23,
+    OP_JUMP_IF_FALSE = 24,
+    OP_PUSH_STRING = 25,
+    OP_PUSH_CHAR = 26
 } OpCode;
 
 #endif
