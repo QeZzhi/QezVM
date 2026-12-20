@@ -157,6 +157,27 @@ int qezvm_run(QezVM* vm, int verbose) {
                 return (int32_t)bits;
             }
 
+            case OP_RET: {
+                if (vm->sp == 0) {
+                    if (verbose) printf("Error: Stack underflow on RET\n");
+                    return -1;
+                }
+                QezValue value = vm->stack[--vm->sp];
+                if (!is_numeric(value)) {
+                    if (verbose) printf("Error: RET requires a numeric value\n");
+                    free_value(&value);
+                    return -1;
+                }
+                long double result = as_long_double(value);
+                free_value(&value);
+                if (!isfinite(result) || result < (long double)INT32_MIN ||
+                    result >= (long double)INT32_MAX + 1.0L) {
+                    if (verbose) printf("Error: RET value is outside the 32-bit integer range\n");
+                    return -1;
+                }
+                return (int32_t)result;
+            }
+
             case OP_NEWLINE:
                 putchar('\n');
                 break;

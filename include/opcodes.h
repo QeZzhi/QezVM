@@ -36,7 +36,8 @@ typedef enum {
     OP_AND = 31,
     OP_OR = 32,
     OP_NOT = 33,
-    OP_NEG = 34
+    OP_NEG = 34,
+    OP_RET = 35
 } OpCode;
 
 #endif
