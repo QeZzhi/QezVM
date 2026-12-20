@@ -161,6 +161,16 @@ int qezvm_run(QezVM* vm, int verbose) {
                 putchar('\n');
                 break;
 
+            case OP_POP: {
+                if (vm->sp == 0) {
+                    if (verbose) printf("Error: Stack underflow on POP\n");
+                    return -1;
+                }
+                QezValue value = vm->stack[--vm->sp];
+                free_value(&value);
+                break;
+            }
+
             case OP_JUMP: {
                 uint32_t target;
                 if (read_u32(vm, &target) != 0 || target > vm->code_size) {

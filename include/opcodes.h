@@ -28,7 +28,8 @@ typedef enum {
     OP_JUMP = 23,
     OP_JUMP_IF_FALSE = 24,
     OP_PUSH_STRING = 25,
-    OP_PUSH_CHAR = 26
+    OP_PUSH_CHAR = 26,
+    OP_POP = 27
 } OpCode;
 
 #endif
