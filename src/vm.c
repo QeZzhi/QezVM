@@ -451,8 +451,11 @@ int qezvm_run(QezVM* vm, int verbose) {
             }
 
             case OP_EQ:
+            case OP_NE:
             case OP_GT:
-            case OP_LT: {
+            case OP_GE:
+            case OP_LT:
+            case OP_LE: {
                 if (vm->sp < 2) {
                     if (verbose) printf("Error: Stack underflow on comparison\n");
                     return -1;
@@ -461,7 +464,7 @@ int qezvm_run(QezVM* vm, int verbose) {
                 QezValue left = vm->stack[--vm->sp];
                 int result;
                 if (left.type == QEZ_VALUE_STRING || right.type == QEZ_VALUE_STRING) {
-                    if (op != OP_EQ ||
+                    if ((op != OP_EQ && op != OP_NE) ||
                         left.type != QEZ_VALUE_STRING ||
                         right.type != QEZ_VALUE_STRING) {
                         free_value(&left);
@@ -469,12 +472,19 @@ int qezvm_run(QezVM* vm, int verbose) {
                         if (verbose) printf("Error: String values only support equality comparison\n");
                         return -1;
                     }
-                    result = strcmp(left.data.string_value, right.data.string_value) == 0;
+                    int comparison = strcmp(left.data.string_value, right.data.string_value);
+                    result = op == OP_EQ ? comparison == 0 : comparison != 0;
                 } else if (is_numeric(left) && is_numeric(right)) {
                     long double lhs = as_long_double(left);
                     long double rhs = as_long_double(right);
-                    result = op == OP_EQ ? lhs == rhs :
-                             op == OP_GT ? lhs > rhs : lhs < rhs;
+                    switch (op) {
+                        case OP_EQ: result = lhs == rhs; break;
+                        case OP_NE: result = lhs != rhs; break;
+                        case OP_GT: result = lhs > rhs; break;
+                        case OP_GE: result = lhs >= rhs; break;
+                        case OP_LT: result = lhs < rhs; break;
+                        default: result = lhs <= rhs; break;
+                    }
                 } else {
                     free_value(&left);
                     free_value(&right);
@@ -487,6 +497,85 @@ int qezvm_run(QezVM* vm, int verbose) {
                     .type = QEZ_VALUE_BOOL,
                     .data.bool_value = result
                 };
+                if (push(vm, value, verbose) != 0) return -1;
+                break;
+            }
+
+            case OP_AND:
+            case OP_OR: {
+                if (vm->sp < 2) {
+                    if (verbose) printf("Error: Stack underflow on logical operation\n");
+                    return -1;
+                }
+                QezValue right = vm->stack[--vm->sp];
+                QezValue left = vm->stack[--vm->sp];
+                int left_truthy = is_truthy(left);
+                int right_truthy = is_truthy(right);
+                free_value(&left);
+                free_value(&right);
+                QezValue value = {
+                    .type = QEZ_VALUE_BOOL,
+                    .data.bool_value = op == OP_AND
+                        ? left_truthy && right_truthy
+                        : left_truthy || right_truthy
+                };
+                if (push(vm, value, verbose) != 0) return -1;
+                break;
+            }
+
+            case OP_NOT: {
+                if (vm->sp < 1) {
+                    if (verbose) printf("Error: Stack underflow on NOT\n");
+                    return -1;
+                }
+                QezValue operand = vm->stack[--vm->sp];
+                int result = !is_truthy(operand);
+                free_value(&operand);
+                QezValue value = {
+                    .type = QEZ_VALUE_BOOL,
+                    .data.bool_value = result
+                };
+                if (push(vm, value, verbose) != 0) return -1;
+                break;
+            }
+
+            case OP_NEG: {
+                if (vm->sp < 1) {
+                    if (verbose) printf("Error: Stack underflow on NEG\n");
+                    return -1;
+                }
+                QezValue operand = vm->stack[--vm->sp];
+                if (!is_numeric(operand)) {
+                    free_value(&operand);
+                    if (verbose) printf("Error: NEG requires a numeric value\n");
+                    return -1;
+                }
+                QezValue value;
+                if (operand.type == QEZ_VALUE_DOUBLE) {
+                    value.type = QEZ_VALUE_DOUBLE;
+                    value.data.double_value = -operand.data.double_value;
+                } else if (operand.type == QEZ_VALUE_FLOAT) {
+                    value.type = QEZ_VALUE_FLOAT;
+                    value.data.float_value = -operand.data.float_value;
+                } else if (operand.type == QEZ_VALUE_LONG) {
+                    if (operand.data.long_value == INT64_MIN) {
+                        free_value(&operand);
+                        if (verbose) printf("Error: NEG integer overflow\n");
+                        return -1;
+                    }
+                    value.type = QEZ_VALUE_LONG;
+                    value.data.long_value = -operand.data.long_value;
+                } else {
+                    int32_t integer = as_int32(operand);
+                    if (integer == INT32_MIN) {
+                        free_value(&operand);
+                        if (verbose) printf("Error: NEG integer overflow\n");
+                        return -1;
+                    }
+                    value.type = QEZ_VALUE_INT;
+                    value.data.int_value = -integer;
+                }
+                free_value(&operand);
                 if (push(vm, value, verbose) != 0) return -1;
                 break;
             }

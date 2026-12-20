@@ -29,7 +29,14 @@ typedef enum {
     OP_JUMP_IF_FALSE = 24,
     OP_PUSH_STRING = 25,
     OP_PUSH_CHAR = 26,
-    OP_POP = 27
+    OP_POP = 27,
+    OP_NE = 28,
+    OP_LE = 29,
+    OP_GE = 30,
+    OP_AND = 31,
+    OP_OR = 32,
+    OP_NOT = 33,
+    OP_NEG = 34
 } OpCode;
 
 #endif
