@@ -1,45 +1,45 @@
-#include "../include/qezvm.h"
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
+#include "../include/qezvm.h" // Нужен для структуры VM и сигнатуры загрузчика.
+#include <stdio.h> // Предоставляет файловые операции и диагностический вывод.
+#include <stdlib.h> // Предоставляет malloc и free для байткода.
+#include <string.h> // Предоставляет операции над буфером загруженного кода.
 
-int qezvm_load_file(QezVM* vm, const char* filename, int verbose) {
-    FILE* file = fopen(filename, "rb");
-    if (!file) {
-        if (verbose) printf("Error: Cannot open file %s\n", filename);
-        return -1;
-    }
+int qezvm_load_file(QezVM* vm, const char* filename, int verbose) { // Загружает бинарный файл байткода в состояние VM.
+    FILE* file = fopen(filename, "rb"); // Открывает файл как бинарные данные без преобразований.
+    if (!file) { // Проверяет, удалось ли получить файловый дескриптор.
+        if (verbose) printf("Error: Cannot open file %s\n", filename); // Показывает путь только в отладочном режиме.
+        return -1; // Сообщает вызывающему коду об ошибке открытия.
+    } // Завершает обработку ошибки fopen.
 
-    uint32_t magic;
-    fread(&magic, sizeof(uint32_t), 1, file);
-    if (magic != QEZVM_MAGIC) {
-        if (verbose) printf("Error: Invalid magic bytes. Not a .qc file.\n");
-        fclose(file);
-        return -1;
-    }
+    uint32_t magic; // Буфер для идентификатора формата .qc.
+    fread(&magic, sizeof(uint32_t), 1, file); // Читает magic, чтобы распознать формат файла.
+    if (magic != QEZVM_MAGIC) { // Отклоняет файлы с неподходящим заголовком.
+        if (verbose) printf("Error: Invalid magic bytes. Not a .qc file.\n"); // Объясняет ошибку формата.
+        fclose(file); // Закрывает файл перед возвратом.
+        return -1; // Не позволяет исполнять неподдерживаемые данные.
+    } // Завершает проверку magic.
 
-    uint32_t count;
-    fread(&count, sizeof(uint32_t), 1, file);
+    uint32_t count; // Буфер для сохранённого в заголовке количества инструкций.
+    fread(&count, sizeof(uint32_t), 1, file); // Читает размер, записанный компилятором.
 
-    fseek(file, 0, SEEK_END);
-    long file_size = ftell(file);
-    long code_size = file_size - 8;
-    fseek(file, 8, SEEK_SET);
+    fseek(file, 0, SEEK_END); // Перемещается к концу для вычисления фактического размера.
+    long file_size = ftell(file); // Получает общий размер файла в байтах.
+    long code_size = file_size - 8; // Исключает 8-байтовый заголовок из размера кода.
+    fseek(file, 8, SEEK_SET); // Возвращается к первому байту инструкции после заголовка.
 
-    vm->code_size = code_size;
-    vm->code = (uint8_t*)malloc(code_size);
-    if (!vm->code) {
-        if (verbose) printf("Error: Out of memory\n");
-        fclose(file);
-        return -1;
-    }
+    vm->code_size = code_size; // Сохраняет размер кода для проверки границ при исполнении.
+    vm->code = (uint8_t*)malloc(code_size); // Выделяет буфер под байткод без заголовка.
+    if (!vm->code) { // Проверяет успешность выделения памяти.
+        if (verbose) printf("Error: Out of memory\n"); // Сообщает о нехватке памяти при отладке.
+        fclose(file); // Закрывает файл при отказе выделения.
+        return -1; // Не запускает VM с отсутствующим кодом.
+    } // Завершает обработку ошибки памяти.
 
-    fread(vm->code, 1, code_size, file);
-    fclose(file);
+    fread(vm->code, 1, code_size, file); // Копирует инструкции из файла в память VM.
+    fclose(file); // Закрывает файл после чтения кода.
     
-    // Убрали лишний вывод в консоль, оставили только для отладки
-    if (verbose) {
-        printf("Loaded %s: %ld bytes (code size)\n", filename, code_size);
-    }
-    return 0;
-}
+    // Скрывает служебный вывод по умолчанию, чтобы stdout программы оставался чистым.
+    if (verbose) { // Выводит сведения о загрузке только при включённой отладке.
+        printf("Loaded %s: %ld bytes (code size)\n", filename, code_size); // Показывает путь и размер исполняемой области.
+    } // Завершает диагностический вывод загрузчика.
+    return 0; // Сообщает об успешном чтении файла.
+} // Завершает загрузку байткода.

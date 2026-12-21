@@ -1,38 +1,38 @@
-#ifndef QEZVM_H
-#define QEZVM_H
+#ifndef QEZVM_H // Защищает объявления VM от повторного включения.
+#define QEZVM_H // Объявляет include guard интерфейса виртуальной машины.
 
-#include <stdint.h>
-#include <stddef.h>
+#include <stdint.h> // Предоставляет типы целых фиксированной ширины для байткода.
+#include <stddef.h> // Предоставляет size_t для размеров и индексов.
 
 #define QEZVM_MAGIC 0x515A564D // "QZVM"
 
-typedef enum {
-    QEZ_VALUE_INT,
-    QEZ_VALUE_FLOAT,
-    QEZ_VALUE_LONG,
-    QEZ_VALUE_BOOL,
-    QEZ_VALUE_DOUBLE,
-    QEZ_VALUE_STRING,
-    QEZ_VALUE_CHAR
-} QezValueType;
+typedef enum { // Различает представления значений на стеке VM.
+    QEZ_VALUE_INT, // Хранит обычное 32-битное целое.
+    QEZ_VALUE_FLOAT, // Хранит число одинарной точности.
+    QEZ_VALUE_LONG, // Хранит 64-битное целое.
+    QEZ_VALUE_BOOL, // Хранит нормализованное логическое значение.
+    QEZ_VALUE_DOUBLE, // Хранит число двойной точности.
+    QEZ_VALUE_STRING, // Хранит указатель на выделенную строку.
+    QEZ_VALUE_CHAR // Хранит один ASCII-символ.
+} QezValueType; // Тип-тег для выбора активного поля объединения.
 
-typedef struct {
-    QezValueType type;
-    union {
-        int32_t int_value;
-        float float_value;
-        int64_t long_value;
-        int32_t bool_value;
-        double double_value;
-        char* string_value;
-        uint8_t char_value;
-    } data;
-} QezValue;
+typedef struct { // Содержит одно типизированное значение VM.
+    QezValueType type; // Указывает, какое поле объединения действительно.
+    union { // Экономит память, храня только значение текущего типа.
+        int32_t int_value; // Представляет значение типа int.
+        float float_value; // Представляет значение типа float.
+        int64_t long_value; // Представляет значение типа long.
+        int32_t bool_value; // Представляет логическое значение как 0 или 1.
+        double double_value; // Представляет значение типа double.
+        char* string_value; // Указывает на принадлежащую VM строку.
+        uint8_t char_value; // Представляет ASCII-код символа.
+    } data; // Завершает объединение полезных данных.
+} QezValue; // Унифицированное представление операнда и переменной.
 
-typedef struct {
-    char* name;
-    QezValue value;
-} QezVariable;
+typedef struct { // Связывает имя переменной с текущим значением.
+    char* name; // Хранит выделенное имя переменной.
+    QezValue value; // Хранит типизированное значение переменной.
+} QezVariable; // Одна запись в таблице локальных переменных.
 
 #define QEZVM_MAX_CALL_DEPTH 256 // Ограничивает глубину вызовов размером массива кадров.
 
@@ -46,23 +46,23 @@ typedef struct { // Сохраняет состояние одной актив�
     int is_root; // Отличает точку входа main от обычного вызова.
 } QezCallFrame; // Представляет один стековый кадр для рекурсии.
 
-typedef struct {
-    uint8_t* code;
-    size_t code_size;
-    size_t ip;
-    QezValue stack[256];
-    size_t sp;
-    QezVariable variables[256];
-    size_t variable_count;
+typedef struct { // Хранит всё изменяемое состояние виртуальной машины.
+    uint8_t* code; // Указывает на загруженный участок байткода.
+    size_t code_size; // Содержит длину байткода в байтах.
+    size_t ip; // Содержит адрес следующей инструкции для исполнения.
+    QezValue stack[256]; // Ограниченный стек операндов и результатов функций.
+    size_t sp; // Указывает на следующую свободную позицию стека.
+    QezVariable variables[256]; // Хранит локальные переменные активных кадров.
+    size_t variable_count; // Считает занятые записи таблицы переменных.
     QezCallFrame frames[QEZVM_MAX_CALL_DEPTH]; // Хранит активные функции и их адреса возврата.
     size_t frame_count; // Число занятых элементов стека вызовов.
-} QezVM;
+} QezVM; // Основной объект VM, передаваемый её функциям.
 
-void qezvm_init(QezVM* vm);
+void qezvm_init(QezVM* vm); // Сбрасывает состояние перед загрузкой программы.
 
-// Добавили параметр verbose
-int qezvm_load_file(QezVM* vm, const char* filename, int verbose);
-int qezvm_run(QezVM* vm, int verbose);
-void qezvm_free(QezVM* vm);
+// Добавили параметр verbose для диагностического вывода при ошибках.
+int qezvm_load_file(QezVM* vm, const char* filename, int verbose); // Загружает байткод из файла .qc.
+int qezvm_run(QezVM* vm, int verbose); // Исполняет загруженную программу и возвращает её код завершения.
+void qezvm_free(QezVM* vm); // Освобождает байткод и все динамические значения VM.
 
-#endif
+#endif // Завершает include guard интерфейса.
