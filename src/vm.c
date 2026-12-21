@@ -13,6 +13,7 @@ void qezvm_init(QezVM* vm) {
     vm->ip = 0;
     vm->sp = 0;
     vm->variable_count = 0;
+    vm->frame_count = 0; // Начинает новый экземпляр VM без активных вызовов.
 }
 
 static int read_u32(QezVM* vm, uint32_t* value) {
@@ -85,10 +86,13 @@ static int32_t as_int32(QezValue value) {
 }
 
 static size_t find_variable(const QezVM* vm, const char* name) {
-    for (size_t i = 0; i < vm->variable_count; i++) {
-        if (strcmp(vm->variables[i].name, name) == 0) return i;
-    }
-    return vm->variable_count;
+    if (vm->frame_count == 0) return vm->variable_count; // Не ищет локальные значения при отсутствии кадра.
+    const QezCallFrame* frame = &vm->frames[vm->frame_count - 1]; // Ограничивает поиск текущей активацией.
+    if (!frame->entered) return vm->variable_count; // Не открывает локальную область до OP_ENTER.
+    for (size_t i = vm->variable_count; i > frame->local_base; i--) { // Ищет только переменные текущего кадра.
+        if (strcmp(vm->variables[i - 1].name, name) == 0) return i - 1; // Возвращает ближайшее совпадение.
+    } // Завершает поиск от конца массива.
+    return vm->variable_count; // Использует размер массива как признак отсутствия имени.
 }
 
 static float as_float(QezValue value) {
@@ -138,6 +142,16 @@ static int64_t as_long(QezValue value) {
 }
 
 int qezvm_run(QezVM* vm, int verbose) {
+    vm->frame_count = 1; // Создаёт корневой кадр, чтобы локальные main были видны VM.
+    vm->frames[0] = (QezCallFrame){ // Инициализирует состояние точки входа без инструкции CALL.
+        .return_ip = vm->code_size, // Задаёт конец кода как адрес возврата для main.
+        .stack_base = 0, // Начинает стек операндов с нулевой позиции.
+        .local_base = 0, // Относит все переменные main к корневому кадру.
+        .argument_count = 0, // У main нет передаваемых аргументов.
+        .entered = 1, // Считает корневую функцию уже вошедшей без OP_ENTER.
+        .left = 0, // Помечает локальную область как ещё активную.
+        .is_root = 1 // Позволяет RET main вернуть код завершения процесса.
+    }; // Завершает инициализацию корневого кадра.
     while (vm->ip < vm->code_size) {
         // Читаем 1 байт (опкод)
         uint8_t op = vm->code[vm->ip++];
@@ -157,26 +171,52 @@ int qezvm_run(QezVM* vm, int verbose) {
                 return (int32_t)bits;
             }
 
-            case OP_RET: {
-                if (vm->sp == 0) {
-                    if (verbose) printf("Error: Stack underflow on RET\n");
-                    return -1;
-                }
-                QezValue value = vm->stack[--vm->sp];
-                if (!is_numeric(value)) {
-                    if (verbose) printf("Error: RET requires a numeric value\n");
-                    free_value(&value);
-                    return -1;
-                }
-                long double result = as_long_double(value);
-                free_value(&value);
-                if (!isfinite(result) || result < (long double)INT32_MIN ||
-                    result >= (long double)INT32_MAX + 1.0L) {
-                    if (verbose) printf("Error: RET value is outside the 32-bit integer range\n");
-                    return -1;
-                }
-                return (int32_t)result;
-            }
+            case OP_RET: { // Завершает текущую функцию или превращает результат main в код выхода.
+                if (vm->frame_count == 0) { // Проверяет, что возврат относится к активному вызову.
+                    if (verbose) printf("Error: RET without a call frame\n"); // Объясняет отсутствие кадра в режиме отладки.
+                    return -1; // Останавливает VM при некорректном байткоде.
+                } // Завершает проверку наличия кадра.
+                QezCallFrame frame = vm->frames[vm->frame_count - 1]; // Копирует состояние кадра до его удаления.
+                int legacy_main_return = frame.is_root && !frame.left; // Сохраняет поддержку старого RET из main без LEAVE.
+                if (!legacy_main_return && (!frame.entered || !frame.left)) { // Требует завершить кадр до возврата.
+                    if (verbose) printf("Error: RET outside a completed function frame\n"); // Объясняет неверный порядок инструкций.
+                    return -1; // Не продолжает выполнение незавершённого кадра.
+                } // Завершает проверку состояния кадра.
+                if (vm->sp < frame.stack_base || // Проверяет, что стек не ушёл ниже границы вызова.
+                    vm->sp - frame.stack_base > 1) { // Разрешает не более одного возвращаемого значения.
+                    if (verbose) printf("Error: Unbalanced operand stack on RET\n"); // Объясняет нарушение баланса стека.
+                    return -1; // Останавливает выполнение некорректной функции.
+                } // Завершает проверку стека операндов.
+                int has_value = vm->sp > frame.stack_base; // Определяет, оставила ли функция результат.
+                QezValue value; // Временно хранит возвращаемое значение перед очисткой кадра.
+                if (has_value) value = vm->stack[--vm->sp]; // Снимает результат, сохраняя владение им.
+
+                if (frame.is_root) { // Обрабатывает main как код завершения процесса.
+                    if (!has_value || !is_numeric(value)) { // Требует числовой результат точки входа.
+                        if (has_value) free_value(&value); // Освобождает значение неподходящего типа.
+                        if (verbose) printf("Error: main must return a numeric value\n"); // Сообщает о неверном результате main.
+                        return -1; // Возвращает ошибку исполнения.
+                    } // Завершает проверку результата main.
+                    long double result = as_long_double(value); // Преобразует результат к общему числовому виду.
+                    free_value(&value); // Освобождает значение после преобразования.
+                    if (!isfinite(result) || result < (long double)INT32_MIN || // Проверяет конечность и нижнюю границу int32.
+                        result >= (long double)INT32_MAX + 1.0L) { // Проверяет верхнюю границу без переполнения.
+                        if (verbose) printf("Error: RET value is outside the 32-bit integer range\n"); // Объясняет недопустимый код выхода.
+                        return -1; // Не преобразует значение вне диапазона.
+                    } // Завершает проверку диапазона кода выхода.
+                    return (int32_t)result; // Возвращает значение main как код завершения.
+                } // Завершает обработку корневой функции.
+
+                vm->sp = frame.stack_base; // Удаляет аргументы и временные значения текущей функции.
+                vm->variable_count = frame.local_base; // Освобождает область локальных переменных кадра.
+                vm->frame_count--; // Удаляет завершённый кадр из стека вызовов.
+                vm->ip = frame.return_ip; // Возобновляет выполнение после инструкции CALL.
+                if (has_value && push(vm, value, verbose) != 0) { // Передаёт результат вызывающему коду.
+                    free_value(&value); // Освобождает результат, если стек не принял его.
+                    return -1; // Сообщает о невозможности вернуть значение.
+                } // Завершает передачу результата.
+                break; // Продолжает выполнение вызывающей функции.
+            } // Завершает обработку OP_RET.
 
             case OP_NEWLINE:
                 putchar('\n');
@@ -215,6 +255,62 @@ int qezvm_run(QezVM* vm, int verbose) {
                 if (!truthy) vm->ip = target;
                 break;
             }
+
+            case OP_CALL: { // Сохраняет текущую точку и передаёт управление вызываемой функции.
+                uint32_t target; // Получает байтовый адрес тела функции.
+                uint32_t argument_count; // Получает число аргументов, закодированное после адреса.
+                if (read_u32(vm, &target) != 0 || // Проверяет, что в байткоде присутствует адрес.
+                    read_u32(vm, &argument_count) != 0 || // Проверяет, что присутствует число параметров.
+                    target >= vm->code_size || // Не допускает переход за пределы программы.
+                    argument_count > vm->sp || // Проверяет наличие всех аргументов на стеке.
+                    vm->frame_count >= QEZVM_MAX_CALL_DEPTH) { // Защищает массив от переполнения при рекурсии.
+                    if (verbose) printf("Error: Invalid CALL instruction or call depth exceeded\n"); // Объясняет ошибку вызова.
+                    return -1; // Останавливает выполнение некорректного байткода.
+                } // Завершает проверку инструкции CALL.
+                vm->frames[vm->frame_count++] = (QezCallFrame){ // Создаёт кадр новой активации функции.
+                    .return_ip = vm->ip, // Запоминает инструкцию после операндов CALL.
+                    .stack_base = vm->sp - argument_count, // Отмечает начало аргументов этой функции.
+                    .local_base = vm->variable_count, // Сохраняет границу локальных переменных вызывающего.
+                    .argument_count = argument_count, // Сохраняет число аргументов для валидации кадра.
+                    .entered = 0, // Ждёт OP_ENTER перед доступом к локальным переменным.
+                    .left = 0, // Помечает новый кадр как ещё не освобождённый.
+                    .is_root = 0 // Отличает обычную функцию от корневого main.
+                }; // Завершает создание кадра вызова.
+                vm->ip = target; // Переносит счётчик команд в начало вызываемой функции.
+                break; // Продолжает цикл исполнения уже по новому адресу.
+            } // Завершает обработку OP_CALL.
+
+            case OP_ENTER: { // Активирует локальную область новой функции.
+                if (vm->frame_count == 0 || // Требует активный кадр вызова.
+                    vm->frames[vm->frame_count - 1].entered) { // Не допускает повторно входить в один кадр.
+                    if (verbose) printf("Error: Invalid ENTER instruction\n"); // Сообщает о неверном порядке инструкций.
+                    return -1; // Останавливает VM при некорректном байткоде.
+                } // Завершает проверку перед входом в кадр.
+                QezCallFrame* frame = &vm->frames[vm->frame_count - 1]; // Получает кадр текущей функции.
+                frame->local_base = vm->variable_count; // Отделяет локальные переменные от переменных вызывающего.
+                frame->entered = 1; // Разрешает поиск и создание локальных переменных кадра.
+                break; // Продолжает выполнение тела функции.
+            } // Завершает обработку OP_ENTER.
+
+            case OP_LEAVE: { // Освобождает все переменные текущей функции перед возвратом.
+                if (vm->frame_count == 0) { // Проверяет, что существует кадр для закрытия.
+                    if (verbose) printf("Error: LEAVE without a call frame\n"); // Объясняет отсутствие кадра.
+                    return -1; // Останавливает некорректное выполнение.
+                } // Завершает проверку наличия кадра.
+                QezCallFrame* frame = &vm->frames[vm->frame_count - 1]; // Получает кадр текущей функции.
+                if (!frame->entered || frame->left) { // Проверяет, что кадр активен и ещё не закрыт.
+                    if (verbose) printf("Error: Invalid LEAVE instruction\n"); // Сообщает о нарушенном порядке.
+                    return -1; // Не освобождает память повторно.
+                } // Завершает проверку состояния кадра.
+                while (vm->variable_count > frame->local_base) { // Удаляет только переменные текущего кадра.
+                    size_t index = --vm->variable_count; // Снимает очередную переменную с конца массива.
+                    free(vm->variables[index].name); // Освобождает имя локальной переменной.
+                    vm->variables[index].name = NULL; // Помечает слот свободным для безопасной очистки.
+                    free_value(&vm->variables[index].value); // Освобождает хранимое значение, включая строку.
+                } // Завершает очистку локальных переменных.
+                frame->left = 1; // Помечает кадр закрытым для последующего OP_RET.
+                break; // Продолжает выполнение до инструкции возврата.
+            } // Завершает обработку OP_LEAVE.
 
             case OP_PUSH: {
                 uint32_t bits;
